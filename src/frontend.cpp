@@ -12,6 +12,9 @@
 #include "sf3500/sf3500_mixer.hpp"
 #include "celeste.h"
 #include "gamefs.hpp"
+#include "scores.hpp"
+#include "settings.hpp"
+#include <sys/stat.h>
 
 #include <math.h>
 #include <stdarg.h>
@@ -98,6 +101,31 @@ struct MusicStream { stb_vorbis *v; int channels; int rate; };
 static MusicStream musicstream[5];
 static Sf3500Voice *musicvoice[5] = {NULL};
 static Sf3500Voice *current_music = NULL;
+static int wanted_music = -1;   /* what the game last asked for with music(); played only while the music options allow it */
+
+/* Starts or stops the music so that it matches what the game wants and what the options allow. restart = play from the top
+ * (the game asked for a track), otherwise a track that is already playing is left alone. */
+static void music_apply(bool restart) {
+	Sf3500Voice *want = (wanted_music >= 0 && musicvoice[wanted_music / 10]) ? musicvoice[wanted_music / 10] : NULL;
+	if (settings_music_gain() <= 0.f) want = NULL;
+	if (current_music && current_music != want) { sf3500_voice_stop(current_music); current_music = NULL; }
+	if (want && (restart || current_music != want || !sf3500_voice_playing(want))) {
+		current_music = want;
+		sf3500_voice_play(want);
+	}
+}
+
+/* Pushes the volume options to every voice. */
+static void apply_volumes(void) {
+	float sg = settings_sfx_gain(), mg = settings_music_gain();
+	for (int i = 0; i < 64; i++) if (sndvoice[i]) sf3500_voice_set_gain(sndvoice[i], sg);
+	for (int i = 0; i < 5; i++) if (musicvoice[i]) sf3500_voice_set_gain(musicvoice[i], mg);
+	music_apply(false);
+}
+
+static void play_sfx(int id) {
+	if (id >= 0 && id < 64 && sndvoice[id] && settings_sfx_gain() > 0.f) sf3500_voice_play(sndvoice[id]); //play() resets position, no separate stop needed
+}
 
 static int music_fill(void *userdata, int16_t *dst, int frames_wanted) {
 	MusicStream *m = (MusicStream *)userdata;
@@ -204,7 +232,6 @@ static void OSDdraw(void) {
 }
 
 static _Bool enable_screenshake = 1;
-static _Bool paused = 0;
 static _Bool running = 1;
 static void *initial_game_state = NULL;
 static Uint16 buttons_state = 0;
@@ -336,14 +363,8 @@ int pico8emu(CELESTE_P8_CALLBACK_TYPE call, ...) {
 			//ponytail: a gain-ramp fade would need a timed tween the mixer doesn't expose; direct cut is a minor cosmetic loss, add if it's ever actually noticed
 			INT_ARG(); //mask - irrelevant, sfx/music are already separate voice pools
 
-			if (index == -1) {
-				if (current_music) sf3500_voice_stop(current_music);
-				current_music = NULL;
-			} else if (musicvoice[index/10]) {
-				if (current_music && current_music != musicvoice[index/10]) sf3500_voice_stop(current_music);
-				current_music = musicvoice[index/10];
-				sf3500_voice_play(current_music);
-			}
+			wanted_music = index;
+			music_apply(true);
 		} break;
 		case CELESTE_P8_SPR: { //spr(sprite,x,y,cols,rows,flipx,flipy)
 			int sprite = INT_ARG();
@@ -367,7 +388,8 @@ int pico8emu(CELESTE_P8_CALLBACK_TYPE call, ...) {
 		} break;
 		case CELESTE_P8_SFX: { //sfx(id)
 			int id = INT_ARG();
-			if (id < 64 && sndvoice[id]) sf3500_voice_play(sndvoice[id]); //play() resets position, no separate stop needed
+			scores_on_sfx(id);
+			play_sfx(id);
 		} break;
 		case CELESTE_P8_PAL: { //pal(a,b)
 			int a = INT_ARG();
@@ -410,8 +432,10 @@ int pico8emu(CELESTE_P8_CALLBACK_TYPE call, ...) {
 		} break;
 		case CELESTE_P8_PRINT: { //print(str,x,y,col)
 			const char *str = va_arg(args, const char *);
-			int x = INT_ARG() - camera_x;
-			int y = INT_ARG() - camera_y;
+			int rawx = INT_ARG(), rawy = INT_ARG();
+			scores_on_print(str, rawx, rawy);
+			int x = rawx - camera_x;
+			int y = rawy - camera_y;
 			int col = INT_ARG() % 16;
 			p8_print(str,x,y,col);
 		} break;
@@ -491,63 +515,284 @@ static void Present(void) {
 	hwdisp_present(presentbuf, OUT_W, OUT_H, OUT_W * sizeof(unsigned short));
 }
 
-/* ---- input + main loop ---- */
+/* ---- menus ----
+ * Everything here is drawn with the game's own font, strawberry sprite, sounds and, behind the main menu, its own title screen. */
+
+enum Ui { UI_GAME, UI_MAIN, UI_SCORES, UI_SCORES_RESET, UI_OPTIONS, UI_PAUSE };
+static Ui ui = UI_MAIN;
+static Ui options_from = UI_MAIN;     /* where Back leaves the options to: the main menu or the pause menu */
+static int cursor_main = 0, cursor_pause = 0, cursor_options = 0;
+static SDL_Surface *snapshot = NULL;  /* the last game frame, kept while the pause menu is up */
+static int inject_a = 0;              /* frames of "A held" fed to the game's title screen, so Play starts the game */
+
+static void ui_text(const char *str, int x, int y, int col) { p8_print(str, x, y, col); }
+static void ui_center(const char *str, int y, int col) { p8_print(str, (PICO8_W - 4 * (int)strlen(str)) / 2, y, col); }
+static void ui_spr(int sprite, int x, int y) {   /* an 8x8 sprite of the game's own sheet, never shaken */
+	SDL_Rect srcrc = {(Sint16)(8*(sprite%16)*scale), (Sint16)(8*(sprite/16)*scale), (Uint16)(scale*8), (Uint16)(scale*8)};
+	SDL_Rect dstrc = {(Sint16)(x*scale), (Sint16)(y*scale), (Uint16)scale, (Uint16)scale};
+	Xblit(gfx, &srcrc, screen, &dstrc, 0, 0, 0);
+}
+static void ui_box(int x0, int y0, int x1, int y1) {   /* black panel with a thin grey frame, like the game's own text boxes */
+	p8_rectfill(x0, y0, x1, y1, 5);
+	p8_rectfill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, 0);
+}
+static void ui_cursor(int x, int y) { ui_spr(26, x, y - 1); }   /* the strawberry */
+static void ui_sfx(int id) { play_sfx(id); }
+/* sounds of the game that fit a menu: 1 is the jump, 13 the strawberry, 2 the wall jump, 0 the death */
+enum { SFX_MOVE = 1, SFX_OK = 13, SFX_BACK = 2, SFX_WARN = 0 };
+
+struct Nav { int up, down, left, right, ok, back, start; };
+static Nav read_nav(unsigned jk, unsigned pressed) {
+	static int hold_l = 0, hold_r = 0;
+	Nav n = {0, 0, 0, 0, 0, 0, 0};
+	n.up = !!(pressed & (1 << JK_UP));
+	n.down = !!(pressed & (1 << JK_DOWN));
+	n.ok = !!(pressed & (1 << JK_A));
+	n.back = !!(pressed & (1 << JK_B));
+	n.start = !!(pressed & (1 << JK_START));
+	/* left/right repeat while held: after about 0.4 s, then every 0.1 s */
+	hold_l = (jk & (1 << JK_LEFT)) ? hold_l + 1 : 0;
+	hold_r = (jk & (1 << JK_RIGHT)) ? hold_r + 1 : 0;
+	n.left = hold_l == 1 || (hold_l > 12 && (hold_l - 12) % 3 == 0);
+	n.right = hold_r == 1 || (hold_r > 12 && (hold_r - 12) % 3 == 0);
+	return n;
+}
+
+static void flush_saves(void) { scores_flush(); settings_save(); }
+
+/* Back to a fresh game: the title screen, scores for a new run. */
+static void reset_game(void) {
+	if (initial_game_state) Celeste_P8_load_state(initial_game_state);
+	Celeste_P8_set_rndseed((unsigned)(time(NULL) + SDL_GetTicks()));
+	for (int i = 0; i < 64; i++) if (sndvoice[i]) sf3500_voice_stop(sndvoice[i]);
+	wanted_music = -1;
+	music_apply(false);
+	Celeste_P8_init();
+	scores_new_run();
+}
+
+static void go_main_menu(void) {
+	flush_saves();
+	reset_game();   /* the game's title screen is the backdrop of the main menu, so it has to be showing */
+	ui = UI_MAIN;
+}
+
+static void draw_main_menu(void) {
+	static const char *const items[4] = {"play celeste classic", "high score", "options", "exit game"};
+	p8_rectfill(0, 76, 127, 127, 0);    /* covers the title screen's own "x+c" and credits */
+	for (int i = 0; i < 4; i++) {
+		int y = 82 + i * 9;
+		ui_center(items[i], y, i == cursor_main ? 7 : 5);
+		if (i == cursor_main) ui_cursor((PICO8_W - 4 * (int)strlen(items[i])) / 2 - 11, y);
+	}
+}
+
+static void draw_scores(void) {
+	p8_rectfill(0, 0, 127, 127, 0);
+	ui_spr(26, 28, 11); ui_spr(26, 92, 11);
+	ui_center("high score", 14, 7);
+	const HighScore *b = scores_best();
+	if (!b) {
+		ui_center("no run yet", 52, 6);
+	} else {
+		char name[32], line[40];
+		scores_stage_name(b->stage, name, sizeof name);
+		ui_center("stage", 38, 5);
+		ui_center(name, 46, 7);
+		ui_center("score", 62, 5);
+		snprintf(line, sizeof line, "x%d", b->score);
+		int w = 4 * (int)strlen(line) + 9;
+		int x = (PICO8_W - w) / 2;
+		ui_spr(26, x, 69);
+		ui_text(line, x + 9, 72, 7);
+	}
+	if (ui == UI_SCORES_RESET) {
+		ui_box(14, 82, 113, 112);
+		ui_center("reset the high score?", 88, 8);
+		ui_center("a yes     b no", 100, 6);
+	} else {
+		ui_center(b ? "a reset   b back" : "b back", 116, 5);
+	}
+}
+
+static const int OPT_ROWS = 7;
+static void draw_bar(int x, int y, int level, int col_on) {
+	for (int i = 0; i < VOL_MAX; i++) p8_rectfill(x + i * 3, y, x + i * 3 + 1, y + 4, i < level ? col_on : 5);
+}
+static void draw_options(void) {
+	p8_rectfill(0, 0, 127, 127, 0);
+	ui_center("options", 8, 7);
+	static const char *const labels[7] = {"sound effects", "effects volume", "music", "music volume", "mute all", "screenshake", "back"};
+	for (int i = 0; i < OPT_ROWS; i++) {
+		int y = 24 + i * 11;
+		int sel = i == cursor_options;
+		ui_text(labels[i], 12, y, sel ? 7 : 6);
+		if (sel) ui_cursor(2, y);
+		char *v = NULL; int bar = -1, dim = 0;
+		switch (i) {
+			case 0: v = (char *)(g_set.sfx_on ? "on" : "off"); break;
+			case 1: bar = g_set.sfx_vol; dim = !g_set.sfx_on; break;
+			case 2: v = (char *)(g_set.music_on ? "on" : "off"); break;
+			case 3: bar = g_set.music_vol; dim = !g_set.music_on; break;
+			case 4: v = (char *)(g_set.mute ? "on" : "off"); break;
+			case 5: v = (char *)(enable_screenshake ? "on" : "off"); break;
+		}
+		int vcol = (i == 4 && g_set.mute) ? 8 : (sel ? 7 : 6);
+		if (v) ui_text(v, 86, y, vcol);
+		if (bar >= 0) draw_bar(86, y, bar, (g_set.mute || dim) ? 6 : 7);
+	}
+	if (g_set.mute) ui_center("everything is muted", 104, 8);
+	ui_center(cursor_options == OPT_ROWS - 1 ? "a back" : "left right change   b back", 116, 5);
+}
+
+static void draw_pause(void) {
+	static const char *const items[3] = {"continue", "options", "main menu"};
+	ui_box(28, 38, 99, 92);
+	ui_center("paused", 44, 6);
+	for (int i = 0; i < 3; i++) {
+		int y = 58 + i * 10;
+		ui_center(items[i], y, i == cursor_pause ? 7 : 5);
+		if (i == cursor_pause) ui_cursor(34, y);
+	}
+}
+
+/* returns 1 if the options screen should close */
+static int options_input(const Nav &n) {
+	int d = 0, flip = 0;
+	if (n.up) { cursor_options = (cursor_options + OPT_ROWS - 1) % OPT_ROWS; ui_sfx(SFX_MOVE); return 0; }
+	if (n.down) { cursor_options = (cursor_options + 1) % OPT_ROWS; ui_sfx(SFX_MOVE); return 0; }
+	if (n.back || n.start) { ui_sfx(SFX_BACK); return 1; }
+	if (n.left) d = -1;
+	if (n.right) d = 1;
+	if (n.ok) flip = 1;
+	if (!d && !flip) return 0;
+	int changed = 0, preview = 0;
+	switch (cursor_options) {
+		case 0: if (d || flip) { g_set.sfx_on = !g_set.sfx_on; changed = preview = 1; } break;
+		case 1: { int v = g_set.sfx_vol + d; if (d && v >= 0 && v <= VOL_MAX) { g_set.sfx_vol = v; changed = preview = 1; } } break;
+		case 2: if (d || flip) { g_set.music_on = !g_set.music_on; changed = 1; } break;
+		case 3: { int v = g_set.music_vol + d; if (d && v >= 0 && v <= VOL_MAX) { g_set.music_vol = v; changed = 1; } } break;
+		case 4: if (d || flip) { g_set.mute = !g_set.mute; changed = preview = 1; } break;
+		case 5: if (d || flip) { enable_screenshake = !enable_screenshake; g_set.shake = enable_screenshake; changed = 1; ui_sfx(SFX_MOVE); } break;
+		case 6: if (flip) { ui_sfx(SFX_BACK); return 1; } break;
+	}
+	if (changed) { apply_volumes(); if (preview) ui_sfx(SFX_MOVE); }
+	return 0;
+}
 
 static void DoExit(void) {
+	flush_saves();
 	hwdisp_deinit();
 	sf3500_mixer_deinit();
 	exit(0);
 }
 
+/* ---- input + main loop ---- */
+
 static void mainLoop(void) {
 	unsigned int jk = joykey_read();
 	static unsigned int prev_jk = 0;
+	unsigned int pressed = jk & ~prev_jk;
+	prev_jk = jk;
 
 	//standing failsafe exit convention on this device
 	if ((jk & ((1<<JK_SELECT)|(1<<JK_START))) == ((1<<JK_SELECT)|(1<<JK_START))) DoExit();
 
-	//hold L1+R1 for 30 frames to reset (no debug save/load state - not essential for normal play)
-	static int reset_timer = 0;
-	if (initial_game_state && (jk & (1<<JK_L1)) && (jk & (1<<JK_R1))) {
-		if (++reset_timer >= 30) {
-			reset_timer = 0;
-			OSDset("reset");
-			paused = 0;
-			Celeste_P8_load_state(initial_game_state);
-			Celeste_P8_set_rndseed((unsigned)(time(NULL) + SDL_GetTicks()));
-			for (int i = 0; i < 64; i++) if (sndvoice[i]) sf3500_voice_stop(sndvoice[i]);
-			if (current_music) { sf3500_voice_stop(current_music); current_music = NULL; }
-			Celeste_P8_init();
-		}
-	} else reset_timer = 0;
+	Nav nav = read_nav(jk, pressed);
+	static int flush_timer = 0;
+	if (++flush_timer >= 900) { flush_timer = 0; scores_flush(); }   /* every half minute at most, only if the best run changed */
 
-	//edge-triggered pause/screenshake-toggle
-	unsigned int pressed = jk & ~prev_jk;
-	prev_jk = jk;
-	if (pressed & (1<<JK_START)) paused = !paused;
-	if (pressed & (1<<JK_X)) {
-		enable_screenshake = !enable_screenshake;
-		OSDset("screenshake: %s", enable_screenshake ? "on" : "off");
-	}
-
-	buttons_state = 0;
-	if (jk & (1<<JK_LEFT))  buttons_state |= (1<<0);
-	if (jk & (1<<JK_RIGHT)) buttons_state |= (1<<1);
-	if (jk & (1<<JK_UP))    buttons_state |= (1<<2);
-	if (jk & (1<<JK_DOWN))  buttons_state |= (1<<3);
-	if (jk & (1<<JK_A))     buttons_state |= (1<<4); //jump
-	if (jk & (1<<JK_B))     buttons_state |= (1<<5); //dash
-
-	if (paused) {
-		const int x0 = PICO8_W/2-3*4, y0 = 8;
-		p8_rectfill(x0-1,y0-1, 6*4+x0+1,6+y0+1, 6);
-		p8_rectfill(x0,y0, 6*4+x0,6+y0, 0);
-		p8_print("paused", x0+1, y0+1, 7);
-	} else {
+	switch (ui) {
+	case UI_MAIN: {
+		buttons_state = 0;   /* the game's title screen must not see the pad: A there would start the game */
+		if (inject_a > 0) { buttons_state |= 1 << 4; inject_a--; }
 		Celeste_P8_update();
 		Celeste_P8_draw();
+		if (nav.up) { cursor_main = (cursor_main + 3) % 4; ui_sfx(SFX_MOVE); }
+		if (nav.down) { cursor_main = (cursor_main + 1) % 4; ui_sfx(SFX_MOVE); }
+		if (nav.ok || nav.start) {
+			ui_sfx(SFX_OK);
+			switch (cursor_main) {
+				case 0: ui = UI_GAME; inject_a = 2; break;   /* the game's own title screen takes it from here */
+				case 1: ui = UI_SCORES; break;
+				case 2: options_from = UI_MAIN; cursor_options = 0; ui = UI_OPTIONS; break;
+				case 3: DoExit(); break;
+			}
+		}
+		if (ui == UI_MAIN) draw_main_menu();
+	} break;
+
+	case UI_SCORES:
+		draw_scores();
+		if (nav.back || nav.start) { ui_sfx(SFX_BACK); ui = UI_MAIN; }
+		else if (nav.ok && scores_best()) { ui_sfx(SFX_WARN); ui = UI_SCORES_RESET; }
+		break;
+
+	case UI_SCORES_RESET:
+		draw_scores();
+		if (nav.ok) { scores_reset(); ui_sfx(SFX_OK); ui = UI_SCORES; }
+		else if (nav.back || nav.start) { ui_sfx(SFX_BACK); ui = UI_SCORES; }
+		break;
+
+	case UI_OPTIONS:
+		draw_options();
+		if (options_input(nav)) { settings_save(); ui = options_from; }
+		break;
+
+	case UI_PAUSE:
+		SDL_BlitSurface(snapshot, NULL, screen, NULL);
+		draw_pause();
+		if (nav.up) { cursor_pause = (cursor_pause + 2) % 3; ui_sfx(SFX_MOVE); }
+		if (nav.down) { cursor_pause = (cursor_pause + 1) % 3; ui_sfx(SFX_MOVE); }
+		if (nav.start || nav.back) { ui_sfx(SFX_BACK); ui = UI_GAME; }
+		else if (nav.ok) {
+			ui_sfx(SFX_OK);
+			if (cursor_pause == 0) ui = UI_GAME;
+			else if (cursor_pause == 1) { options_from = UI_PAUSE; cursor_options = 0; ui = UI_OPTIONS; }
+			else go_main_menu();
+		}
+		break;
+
+	case UI_GAME: {
+		//hold L1+R1 for 30 frames to start the game over, from its title screen
+		static int reset_timer = 0;
+		if (initial_game_state && (jk & (1<<JK_L1)) && (jk & (1<<JK_R1))) {
+			if (++reset_timer >= 30) {
+				reset_timer = 0;
+				OSDset("reset");
+				reset_game();
+			}
+		} else reset_timer = 0;
+
+		if (pressed & (1<<JK_START)) {
+			scores_flush();
+			SDL_BlitSurface(screen, NULL, snapshot, NULL);
+			cursor_pause = 0;
+			ui = UI_PAUSE;
+			draw_pause();
+			break;
+		}
+		if (pressed & (1<<JK_X)) {
+			enable_screenshake = !enable_screenshake;
+			g_set.shake = enable_screenshake;
+			settings_save();
+			OSDset("screenshake: %s", enable_screenshake ? "on" : "off");
+		}
+
+		buttons_state = 0;
+		if (jk & (1<<JK_LEFT))  buttons_state |= (1<<0);
+		if (jk & (1<<JK_RIGHT)) buttons_state |= (1<<1);
+		if (jk & (1<<JK_UP))    buttons_state |= (1<<2);
+		if (jk & (1<<JK_DOWN))  buttons_state |= (1<<3);
+		if (jk & (1<<JK_A))     buttons_state |= (1<<4); //jump
+		if (jk & (1<<JK_B))     buttons_state |= (1<<5); //dash
+		if (inject_a > 0) { buttons_state |= (1<<4); inject_a--; }
+
+		Celeste_P8_update();
+		Celeste_P8_draw();
+		OSDdraw();
+	} break;
 	}
-	OSDdraw();
 
 	Present();
 
@@ -563,13 +808,18 @@ static void mainLoop(void) {
 }
 
 int main(int argc, char **argv) {
-	/* The player's data folder: given on the command line by run.sh, else ./gamedata. */
+	/* The player's data folder, and the folder for what the port saves (options, high score): given on the command line by run.sh. */
 	const char *gamedir = argc > 1 ? argv[1] : "gamedata";
+	const char *savedir = argc > 2 ? argv[2] : "save";
 	if (gamefs_open(gamedir) != 0) {
 		ErrLog("ccleste: Celeste Classic's data files were not found in %s\n", gamedir);
 		return 2;
 	}
 	ErrLog("ccleste: data from %s\n", gamefs_source());
+	mkdir(savedir, 0777);
+	settings_init(savedir);
+	scores_init(savedir);
+	enable_screenshake = g_set.shake;
 
 	/* SDL is only used for surfaces and decoding; nothing is shown through it. Its video start-up still opens the console and the
 	 * mouse, which fails on the device without these (the old launcher exported them too), so set them unless already set. */
@@ -585,21 +835,24 @@ int main(int argc, char **argv) {
 	if (!sf3500_mixer_init()) ErrLog("sf3500_mixer_init failed, continuing without audio\n");
 
 	screen = SDL_CreateRGBSurface(SDL_SWSURFACE, PICO8_W*scale, PICO8_H*scale, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0);
-	if (!screen) { ErrLog("SDL_CreateRGBSurface: %s\n", SDL_GetError()); return 1; }
+	snapshot = SDL_CreateRGBSurface(SDL_SWSURFACE, PICO8_W*scale, PICO8_H*scale, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0);
+	if (!screen || !snapshot) { ErrLog("SDL_CreateRGBSurface: %s\n", SDL_GetError()); return 1; }
 
 	ResetPalette();
 	LoadData();
+	apply_volumes();
 
 	Celeste_P8_set_call_func(pico8emu);
 
 	initial_game_state = malloc(Celeste_P8_get_state_size());
 	if (initial_game_state) Celeste_P8_save_state(initial_game_state);
 
-	Celeste_P8_set_rndseed((unsigned)(time(NULL) + SDL_GetTicks()));
-	Celeste_P8_init();
+	reset_game();
+	ui = UI_MAIN;
 
 	while (running) mainLoop();
 
+	flush_saves();
 	hwdisp_deinit();
 	sf3500_mixer_deinit();
 	SDL_Quit();

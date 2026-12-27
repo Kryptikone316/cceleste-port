@@ -25,7 +25,11 @@ static void dump(const unsigned short *p, int w, int h, int pitch, const char *t
 int video_driver_disp_frame(void *src, int w, int h, int pitch) {
 	frames++;
 	if (frames == 1) fprintf(stderr, "fake driver: frame size %dx%d pitch %d\n", w, h, pitch);
-	if (frames == 30 || frames == 200 || frames == limit) { char t[16]; snprintf(t, sizeof t, "%d", frames); dump((const unsigned short *)src, w, h, pitch, t); }
+	{   /* $FAKE_DUMP: comma separated frame numbers to save as PPM, in addition to the first, 30th, 200th and last */
+		const char *d = getenv("FAKE_DUMP"); int want = frames == 30 || frames == 200 || frames == limit;
+		for (; d && *d; ) { int n = atoi(d); if (n == frames) want = 1; d = strchr(d, ','); if (d) d++; }
+		if (want) { char t[16]; snprintf(t, sizeof t, "%d", frames); dump((const unsigned short *)src, w, h, pitch, t); }
+	}
 	if (frames >= limit) {
 		fprintf(stderr, "fake driver: %d frames shown; audio %ld frames, %ld non-zero samples, peak %d\n", frames, audio_frames, nonzero, peak);
 		fflush(stderr); exit(0);

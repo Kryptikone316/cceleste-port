@@ -10,7 +10,8 @@ OUT=${OUT:-build-sf3500}; mkdir -p "$OUT"
 ARCH="-mips32r2 -mtune=74kc -mhard-float --sysroot=$SYSROOT"
 FLAGS="$ARCH -O2 -Wall -fno-exceptions -fno-rtti -I$SYSROOT/usr/include/SDL -Isrc -Iupstream"
 [ "${FIXEDP:-1}" = 1 ] && FLAGS="$FLAGS -DCELESTE_P8_FIXEDP"
-SRC="src/frontend.cpp src/gamefs.cpp src/sf3500/hwdisp.cpp src/sf3500/hwaudio.cpp src/sf3500/joykey.cpp src/sf3500/sf3500_mixer.cpp src/sf3500/stb_vorbis_impl.cpp"
+JOYKEY=${JOYKEY_SRC:-src/sf3500/joykey.cpp}   # tests/run_menu_test.sh builds with a scripted pad instead
+SRC="src/frontend.cpp src/gamefs.cpp src/scores.cpp src/settings.cpp src/sf3500/hwdisp.cpp src/sf3500/hwaudio.cpp $JOYKEY src/sf3500/sf3500_mixer.cpp src/sf3500/stb_vorbis_impl.cpp"
 # celeste.c is plain C, but the fixed point build needs it compiled as C++ (it still needs no libstdc++). The Codescape GCC 6.3
 # C++ front end cannot do three of its designated initializers, so a copy of the file with patches/gcc6-fixedp.patch applied
 # (the same assignments written out) is built; upstream/celeste.c itself stays exactly as published.

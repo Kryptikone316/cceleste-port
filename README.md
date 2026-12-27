@@ -38,12 +38,22 @@ check writes TreeFrogUI's missing-files page request and the program goes back t
 
 | Path | What |
 |--|--|
-| `src/frontend.cpp` | The game's front end: drawing, input, sound, main loop |
+| `src/frontend.cpp` | The game's front end: drawing, input, sound, menus, main loop |
+| `src/scores.cpp`, `src/settings.cpp` | The high score (stage, strawberries) and the sound options, and their files |
 | `src/gamefs.cpp` | Finds the player's data files, in a folder or inside a zip (own small zip reader, deflate from stb_image) |
 | `src/sf3500/` | Display (HCGE through the device driver), audio mixer and driver output, gamepad (`/tmp/joy_key`), device settings (`tfenv.h`) |
 | `upstream/` | ccleste 1.4.0's game logic, unchanged (`upstream/UPSTREAM.md`) |
 | `patches/gcc6-fixedp.patch` | Applied to a temporary copy of `celeste.c` at build time, see below |
 | `tests/` | Logic test, loader test, QEMU run |
+
+### Menu, high score and options
+
+The game's own title screen is the backdrop of a main menu (Play Celeste Classic, High Score, Options, Exit Game), drawn with the
+game's font, strawberry sprite and sounds, so the port adds no assets of its own. Start opens a pause menu (Continue, Options, Main
+Menu). `src/scores.cpp` keeps the best run, stage first and then strawberries; since the game has no score, it reads what the game
+says through the print and sound callbacks (the room titles, the strawberry sound, the summit screen), so `celeste.c` stays
+untouched. `src/settings.cpp` keeps the sound options (effects and music: on/off and volume 0-10, plus mute). Both are saved in
+`save/` next to the game folder.
 
 ### Fixed point
 
@@ -68,8 +78,20 @@ SF3500_TC=/path/to/toolchain ./build_sf3500.sh        # -> build-sf3500/ccleste.
   under `qemu-mipsel-static` and requires identical results at every 100-frame checkpoint.
 - `tests/gamefs_test.cpp` builds for the host and checks the data lookup against a zip, a repository zip, an unpacked folder
   (any case), and incomplete or wrong input.
+- `tests/run_scores_test.sh` checks `src/scores.cpp` on the host and under QEMU against the game's real drawing code (real rooms,
+  a real strawberry pickup, the real summit screen): 52 checks.
+- `tests/run_menu_test.sh <pad script> <gamedata> <seed save folder> <frames> <frames to save>` runs the real binary under QEMU
+  with a scripted pad (`tests/pad-walkthrough.txt` walks through every screen) and saves screenshots; with saved options it also
+  reports the audio that reached the driver (mute, music off, volume 5 and so on).
 - `tests/run_qemu_test.sh <gamedata folder> [frames]` runs the real binary under QEMU with a stand-in driver and writes frames
   as PPM files and reports the audio it was given.
+
+## Other ways to play it
+
+The PICO-8 cores that come with TreeFrogUI (fake08, picante8, retro8) can play the original `Celeste.p8.png` cartridge from
+`roms/pico8`; that is the way to play the cartridge exactly as published, and the rest of the PICO-8 library. This port is the
+dedicated version: it runs the game's code natively, needs no cartridge, starts from its own entry under Games → Ports, and adds
+the menu, high score (stage and strawberries), pause menu and separate effect and music volumes with a mute.
 
 ## Licence
 
