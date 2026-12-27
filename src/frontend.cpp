@@ -571,6 +571,10 @@ int main(int argc, char **argv) {
 	}
 	ErrLog("ccleste: data from %s\n", gamefs_source());
 
+	/* SDL is only used for surfaces and decoding; nothing is shown through it. Its video start-up still opens the console and the
+	 * mouse, which fails on the device without these (the old launcher exported them too), so set them unless already set. */
+	setenv("SDL_NOMOUSE", "1", 0);
+	setenv("SDL_VIDEODRIVER", "fbcon", 0);
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
 		ErrLog("SDL_Init: %s\n", SDL_GetError());
 		return 1;
