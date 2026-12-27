@@ -1,0 +1,68 @@
+# Celeste Classic for the Datafrog SF3500
+
+An unofficial port of *Celeste Classic* (the 2015 PICO-8 game by Maddy Thorson and Noel Berry) to the Datafrog SF3500 and the
+other TreeFrogUI handhelds. It runs [ccleste](https://github.com/lemon32767/ccleste) 1.4.0 (lemon32767's C translation of the
+game) on the device's own display, audio and gamepad interfaces.
+
+**The game's graphics, sounds and music are not part of this repository or of the packaged port.** You bring them: they are the
+`data` folder of the ccleste release. See [Getting the game's files](#getting-the-games-files) and `NOTICE.md`.
+
+## Getting the game's files
+
+Download `ccleste-win.zip` from the [ccleste v1.4.0 release](https://github.com/lemon32767/ccleste/releases/tag/v1.4.0) and copy
+it, as it is, into the port's `gamedata/` folder on the card. (A "Download ZIP" of the ccleste repository works too, and so does
+an unpacked `data` folder placed in `gamedata/`.) The port finds the files inside the zip itself; nothing is unpacked.
+
+## Controls
+
+| Button | Action |
+|--|--|
+| D-pad | Move; look up / down |
+| A | Jump |
+| B | Dash |
+| Start | Pause |
+| X | Screenshake on / off |
+| L1 + R1 (hold about a second) | Back to the start of the game |
+| Select + Start (hold) | Leave the game |
+
+## What is in this repository
+
+| Path | What |
+|--|--|
+| `src/frontend.cpp` | The game's front end: drawing, input, sound, main loop |
+| `src/gamefs.cpp` | Finds the player's data files, in a folder or inside a zip (own small zip reader, deflate from stb_image) |
+| `src/sf3500/` | Display (HCGE through the device driver), audio mixer and driver output, gamepad (`/tmp/joy_key`), device settings (`tfenv.h`) |
+| `upstream/` | ccleste 1.4.0's game logic, unchanged (`upstream/UPSTREAM.md`) |
+| `patches/gcc6-fixedp.patch` | Applied to a temporary copy of `celeste.c` at build time, see below |
+| `tests/` | Logic test, loader test, QEMU run |
+
+### Fixed point
+
+The game's numbers are PICO-8's 16.16 fixed point. The port builds the logic with ccleste's `CELESTE_P8_FIXEDP` option, which is
+exact to the original and uses only integer arithmetic, so the device's rare wrong results from `sinf`, `floorf` and `fmodf`
+cannot touch the physics. (The Ogg Vorbis decoder, which sets up its tables once when the game starts, still calls libm.)
+That option needs `celeste.c` compiled as C++, and the Codescape GCC 6.3 toolchain cannot compile three of its designated
+initializers, so `build_sf3500.sh` builds a copy with `patches/gcc6-fixedp.patch`, which writes the same assignments out in
+the same order. `upstream/celeste.c` stays as published.
+
+## Building
+
+Needs the Codescape MIPS MTI toolchain (GCC 6.3) and an SDL 1.2 sysroot, as for the other SF3500 ports:
+
+```
+SF3500_TC=/path/to/toolchain ./build_sf3500.sh        # -> build-sf3500/ccleste.stripped.mipsel
+```
+
+## Tests
+
+- `tests/run_logic_test.sh fixed|float` plays ccleste's own test input (3020 frames) through the game logic on the host and
+  under `qemu-mipsel-static` and requires identical results at every 100-frame checkpoint.
+- `tests/gamefs_test.cpp` builds for the host and checks the data lookup against a zip, a repository zip, an unpacked folder
+  (any case), and incomplete or wrong input.
+- `tests/run_qemu_test.sh <gamedata folder> [frames]` runs the real binary under QEMU with a stand-in driver and writes frames
+  as PPM files and reports the audio it was given.
+
+## Licence
+
+See `NOTICE.md`. In short: the port's own code is GPL-3.0-or-later; the game logic in `upstream/` and the game's data are not
+ours and carry no licence.

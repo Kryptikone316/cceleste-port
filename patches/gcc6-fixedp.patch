@@ -1,0 +1,66 @@
+--- a/upstream/celeste.c
++++ b/upstream/celeste.c
+@@ -429,14 +429,13 @@
+ //top level init code has been moved into a function
+ static void PRELUDE_initparticles() {
+ 	for (int i=0; i<=24; i++) {
+-		particles[i] = (PARTICLE){
+-			.x=P8rnd(128),
+-			.y=P8rnd(128),
+-			.s=0+P8flr(P8rnd(5)/4),
+-			.spd=0.25f+P8rnd(5),
+-			.off=P8rnd(1),
+-			.c=6+P8flr(0.5+P8rnd(1))
+-		};
++		PARTICLE &np = particles[i]; memset(&np, 0, sizeof np);
++		np.x=P8rnd(128);
++		np.y=P8rnd(128);
++		np.s=0+P8flr(P8rnd(5)/4);
++		np.spd=0.25f+P8rnd(5);
++		np.off=P8rnd(1);
++		np.c=6+P8flr(0.5+P8rnd(1));
+ 	}
+ }
+ 
+@@ -1406,12 +1405,11 @@
+ 		shake=5;
+ 		flash_bg=true;
+ 		if (this->timer<=45 && this->particle_count<50) {
+-			this->particles[this->particle_count++] = (PARTICLE){
+-				.x=1+P8rnd(14),
+-				.y=0,
+-				.spd=8+P8rnd(8),
+-				.h=32+P8rnd(32)
+-			};
++			PARTICLE &np = this->particles[this->particle_count++]; memset(&np, 0, sizeof np);
++			np.x=1+P8rnd(14);
++			np.y=0;
++			np.spd=8+P8rnd(8);
++			np.h=32+P8rnd(32);
+ 		}
+ 		if (this->timer<0) {
+ 			this->state=2;
+@@ -1588,16 +1586,13 @@
+ 	int dead_particles_count = 0;
+ 	for (float dir=0; dir <= 7; dir+=1) {
+ 		float angle=(dir/8);
+-		dead_particles[dead_particles_count++] = (PARTICLE){
+-			.active = true,
+-			.x=obj->x+4,
+-			.y=obj->y+4,
+-			.t=10,
+-			.spd2=(VEC){
+-				.x=P8sin(angle)*3,
+-				.y=P8cos(angle)*3
+-			}
+-		};
++		PARTICLE &np = dead_particles[dead_particles_count++]; memset(&np, 0, sizeof np);
++		np.active = true;
++		np.x=obj->x+4;
++		np.y=obj->y+4;
++		np.t=10;
++		np.spd2.x=P8sin(angle)*3;
++		np.spd2.y=P8cos(angle)*3;
+ 		restart_room();
+ 	}
+ 	destroy_object(obj); //LEMON: moved here to avoid using ->x and ->y from dead object
