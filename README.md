@@ -9,9 +9,18 @@ game) on the device's own display, audio and gamepad interfaces.
 
 ## Getting the game's files
 
-Download `ccleste-win.zip` from the [ccleste v1.4.0 release](https://github.com/lemon32767/ccleste/releases/tag/v1.4.0) and copy
-it, as it is, into the port's `gamedata/` folder on the card. (A "Download ZIP" of the ccleste repository works too, and so does
-an unpacked `data` folder placed in `gamedata/`.) The port finds the files inside the zip itself; nothing is unpacked.
+The port needs the game's data (graphics, sound, music), which is not in this repository. It is the `data` folder of the ccleste
+release; the card-side steps, with troubleshooting, are in the
+[setup guide](https://github.com/tzubertowski/TreeFrogUI_PortsCollection/blob/main/docs/setup/celesteclassic.md). In short:
+
+1. Download `ccleste-win.zip` from the [ccleste v1.4.0 release](https://github.com/lemon32767/ccleste/releases/tag/v1.4.0)
+   (under Assets).
+2. Copy it, **without unzipping it**, into `roms/ports/celesteclassic/gamedata/` on the card.
+3. Start **Celeste Classic** under Games → Ports and press A.
+
+A "Download ZIP" of the ccleste repository works too, and so does an unpacked `data` folder placed in `gamedata/`. The port finds
+the files inside the zip itself, whatever the zip is called; nothing is unpacked. If the files are missing, the launcher's shared
+check writes TreeFrogUI's missing-files page request and the program goes back to the menu; `log.txt` says what it did not find.
 
 ## Controls
 
