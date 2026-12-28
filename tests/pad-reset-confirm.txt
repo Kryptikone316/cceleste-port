@@ -1,0 +1,10 @@
+# main menu -> high score -> X (ask) -> A (confirm the reset) -> high score shows "no run yet"
+0 -
+60 down
+62 -
+64 a
+66 -
+80 x
+82 -
+95 a
+97 -

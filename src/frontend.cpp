@@ -541,15 +541,16 @@ static void ui_sfx(int id) { play_sfx(id); }
 /* sounds of the game that fit a menu: 1 is the jump, 13 the strawberry, 2 the wall jump, 0 the death */
 enum { SFX_MOVE = 1, SFX_OK = 13, SFX_BACK = 2, SFX_WARN = 0 };
 
-struct Nav { int up, down, left, right, ok, back, start; };
+struct Nav { int up, down, left, right, ok, back, start, x; };
 static Nav read_nav(unsigned jk, unsigned pressed) {
 	static int hold_l = 0, hold_r = 0;
-	Nav n = {0, 0, 0, 0, 0, 0, 0};
+	Nav n = {0, 0, 0, 0, 0, 0, 0, 0};
 	n.up = !!(pressed & (1 << JK_UP));
 	n.down = !!(pressed & (1 << JK_DOWN));
 	n.ok = !!(pressed & (1 << JK_A));
 	n.back = !!(pressed & (1 << JK_B));
 	n.start = !!(pressed & (1 << JK_START));
+	n.x = !!(pressed & (1 << JK_X));
 	/* left/right repeat while held: after about 0.4 s, then every 0.1 s */
 	hold_l = (jk & (1 << JK_LEFT)) ? hold_l + 1 : 0;
 	hold_r = (jk & (1 << JK_RIGHT)) ? hold_r + 1 : 0;
@@ -611,7 +612,7 @@ static void draw_scores(void) {
 		ui_center("reset the high score?", 88, 8);
 		ui_center("a yes     b no", 100, 6);
 	} else {
-		ui_center(b ? "a reset   b back" : "b back", 116, 5);
+		ui_center(b ? "x reset   b back" : "b back", 116, 5);
 	}
 }
 
@@ -725,7 +726,7 @@ static void mainLoop(void) {
 	case UI_SCORES:
 		draw_scores();
 		if (nav.back || nav.start) { ui_sfx(SFX_BACK); ui = UI_MAIN; }
-		else if (nav.ok && scores_best()) { ui_sfx(SFX_WARN); ui = UI_SCORES_RESET; }
+		else if (nav.x && scores_best()) { ui_sfx(SFX_WARN); ui = UI_SCORES_RESET; }
 		break;
 
 	case UI_SCORES_RESET:
